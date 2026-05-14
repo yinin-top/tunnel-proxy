@@ -1,0 +1,9 @@
+{
+  "name": "tunnel-proxy",
+  "version": "1.0.0",
+  "description": "WebSocket reverse tunnel - proxy localhost:3001 to a public Ubuntu server",
+  "private": true,
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
