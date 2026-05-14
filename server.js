@@ -11,7 +11,7 @@ const http = require('http');
 const { URL } = require('url');
 const { WebSocketServer, WebSocket } = require('ws');
 
-const PORT = parseInt(process.env.TUNNEL_PORT || '9901', 10);
+const PORT = parseInt(process.env.TUNNEL_PORT || '9900', 10);
 const TOKEN = process.env.TUNNEL_TOKEN || 'change-me';
 const WS_PATH = '/__tunnel__';
 const TARGET = process.env.TARGET_ORIGIN || 'http://localhost:3001';
