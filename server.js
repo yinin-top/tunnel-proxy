@@ -23,6 +23,8 @@ let client = null;
 // ── WebSocket tunnel ────────────────────────────────────
 const wss = new WebSocketServer({ noServer: true });
 
+const HEARTBEAT_MS = 30_000;
+
 function handleClient(ws, req) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.searchParams.get('token') !== TOKEN) {
@@ -33,7 +35,21 @@ function handleClient(ws, req) {
   client = ws;
   console.log('[server] tunnel connected from', req.socket.remoteAddress);
 
+  let alive = true;
+  const hb = setInterval(() => {
+    if (!alive) {
+      console.log('[server] heartbeat timeout, closing tunnel');
+      ws.terminate();
+      return;
+    }
+    alive = false;
+    ws.ping();
+  }, HEARTBEAT_MS);
+
+  ws.on('pong', () => { alive = true; });
+
   ws.on('message', (raw) => {
+    alive = true;
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
 
@@ -47,6 +63,7 @@ function handleClient(ws, req) {
   });
 
   ws.on('close', () => {
+    clearInterval(hb);
     console.log('[server] tunnel disconnected');
     if (client === ws) client = null;
     for (const [id, { timer, callback }] of pending) {

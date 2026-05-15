@@ -14,9 +14,11 @@ const SERVER = process.env.TUNNEL_SERVER || 'ws://your-ubuntu-ip:8080/__tunnel__
 const TOKEN = process.env.TUNNEL_TOKEN || 'change-me';
 const LOCAL_PORT = parseInt(process.env.LOCAL_PORT || '3001', 10);
 const RECONNECT_MS = 3000;
+const HEARTBEAT_MS = 25_000;
 
 let ws;
 let connected = false;
+let hbTimer = null;
 
 function connect() {
   const url = `${SERVER}?token=${encodeURIComponent(TOKEN)}`;
@@ -26,6 +28,7 @@ function connect() {
   ws.on('open', () => {
     connected = true;
     console.log('[client] tunnel established');
+    startHeartbeat();
   });
 
   ws.on('message', async (raw) => {
@@ -37,8 +40,13 @@ function connect() {
     }
   });
 
+  ws.on('pong', () => {
+    // heartbeat ok
+  });
+
   ws.on('close', (code, reason) => {
     connected = false;
+    clearInterval(hbTimer);
     console.log(`[client] disconnected (code=${code}), reconnecting in ${RECONNECT_MS}ms…`);
     setTimeout(connect, RECONNECT_MS);
   });
@@ -46,6 +54,15 @@ function connect() {
   ws.on('error', (err) => {
     console.error('[client] error:', err.message);
   });
+}
+
+function startHeartbeat() {
+  clearInterval(hbTimer);
+  hbTimer = setInterval(() => {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.ping();
+    }
+  }, HEARTBEAT_MS);
 }
 
 async function handleRequest(msg) {
