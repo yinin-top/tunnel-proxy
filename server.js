@@ -17,7 +17,9 @@ const WS_PATH = '/__tunnel__';
 const TARGET = process.env.TARGET_ORIGIN || 'http://localhost:3001';
 
 const pending = new Map();
+const wsPending = new Map();   // wsId → { socket, alive }
 let seq = 0;
+let wsSeq = 0;
 let client = null;
 
 // ── WebSocket tunnel ────────────────────────────────────
@@ -59,6 +61,21 @@ function handleClient(ws, req) {
       clearTimeout(entry.timer);
       pending.delete(msg.id);
       entry.callback(msg);
+    }
+
+    if (msg.type === 'ws-response') {
+      const entry = wsPending.get(msg.id);
+      if (!entry || entry.socket.destroyed) return;
+      if (msg.data) {
+        const buf = Buffer.from(msg.data, 'base64');
+        entry.socket.write(msg.binary ? buf : buf.toString('utf8'));
+      }
+    }
+
+    if (msg.type === 'ws-close') {
+      const entry = wsPending.get(msg.id);
+      if (entry && !entry.socket.destroyed) entry.socket.destroy();
+      wsPending.delete(msg.id);
     }
   });
 
@@ -136,9 +153,52 @@ server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.pathname === WS_PATH) {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
-  } else {
-    socket.destroy();
+    return;
   }
+
+  // 通过隧道代理 WebSocket 升级
+  if (!client || client.readyState !== WebSocket.OPEN) {
+    socket.destroy();
+    return;
+  }
+
+  const wsId = String(++wsSeq);
+  wsPending.set(wsId, { socket });
+
+  // 发送原始 HTTP 升级请求到客户端（附带 head 中的首帧数据）
+  const rawHeaders = req.rawHeaders;
+  const payload = {
+    type: 'ws-open',
+    id: wsId,
+    path: req.url,
+    headers: rawHeaders,
+  };
+  if (head && head.length > 0) {
+    payload.head = head.toString('base64');
+  }
+  client.send(JSON.stringify(payload));
+
+  // 转发后续数据帧到隧道
+  socket.on('data', (chunk) => {
+    if (client?.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({
+        type: 'ws-frame',
+        id: wsId,
+        data: chunk.toString('base64'),
+      }));
+    }
+  });
+
+  socket.on('close', () => {
+    if (client?.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({ type: 'ws-close', id: wsId }));
+    }
+    wsPending.delete(wsId);
+  });
+
+  socket.on('error', () => {
+    wsPending.delete(wsId);
+  });
 });
 
 server.listen(PORT, '0.0.0.0', () => {

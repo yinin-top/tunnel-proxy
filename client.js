@@ -8,6 +8,7 @@
  */
 
 const http = require('http');
+const net = require('net');
 const WebSocket = require('ws');
 
 const SERVER = process.env.TUNNEL_SERVER || 'ws://your-ubuntu-ip:8080/__tunnel__';
@@ -37,6 +38,16 @@ function connect() {
 
     if (msg.type === 'request') {
       await handleRequest(msg);
+    }
+
+    if (msg.type === 'ws-open') {
+      handleWsOpen(msg);
+    }
+    if (msg.type === 'ws-frame') {
+      handleWsFrame(msg);
+    }
+    if (msg.type === 'ws-close') {
+      handleWsClose(msg);
     }
   });
 
@@ -141,6 +152,101 @@ function proxyRequest(options, body) {
     if (body) req.write(body);
     req.end();
   });
+}
+
+// ── WebSocket tunnel proxy ────────────────────────────
+const wsConns = new Map();  // wsId → net.Socket
+
+function handleWsOpen(msg) {
+  const { id, path: wsPath, headers: rawHeaders, head } = msg;
+
+  // 重建 HTTP 升级请求行和头部
+  const headerLines = [];
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    headerLines.push(`${rawHeaders[i]}: ${rawHeaders[i + 1]}`);
+  }
+  const httpRequest = `GET ${wsPath} HTTP/1.1\r\n${headerLines.join('\r\n')}\r\n\r\n`;
+
+  const sock = net.connect(LOCAL_PORT, '127.0.0.1', () => {
+    sock.write(httpRequest);
+    // 如果服务端附带了首帧数据，连同升级请求一并发送
+    if (head) {
+      sock.write(Buffer.from(head, 'base64'));
+    }
+  });
+
+  let upgraded = false;
+
+  sock.on('data', (chunk) => {
+    if (!upgraded) {
+      // 检查 HTTP/1.1 101 响应头
+      const str = chunk.toString('utf8');
+      const headerEnd = str.indexOf('\r\n\r\n');
+      if (headerEnd !== -1) {
+        upgraded = true;
+        // 发送完整 HTTP 响应头
+        const headerPart = chunk.slice(0, headerEnd + 4);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            type: 'ws-response',
+            id,
+            data: headerPart.toString('base64'),
+            binary: false,
+          }));
+        }
+        // 发送剩余帧数据
+        const rest = chunk.slice(headerEnd + 4);
+        if (rest.length > 0 && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            type: 'ws-response',
+            id,
+            data: rest.toString('base64'),
+            binary: true,
+          }));
+        }
+      }
+    } else {
+      // 已升级，转发帧数据
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'ws-response',
+          id,
+          data: chunk.toString('base64'),
+          binary: true,
+        }));
+      }
+    }
+  });
+
+  sock.on('close', () => {
+    wsConns.delete(id);
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'ws-close', id }));
+    }
+  });
+
+  sock.on('error', (err) => {
+    console.error(`[ws-proxy] local ws error (${id}):`, err.message);
+    wsConns.delete(id);
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'ws-close', id }));
+    }
+  });
+
+  wsConns.set(id, sock);
+}
+
+function handleWsFrame(msg) {
+  const sock = wsConns.get(msg.id);
+  if (!sock || sock.destroyed) return;
+  const buf = Buffer.from(msg.data, 'base64');
+  sock.write(buf);
+}
+
+function handleWsClose(msg) {
+  const sock = wsConns.get(msg.id);
+  if (sock && !sock.destroyed) sock.destroy();
+  wsConns.delete(msg.id);
 }
 
 // ── Start ───────────────────────────────────────────────
